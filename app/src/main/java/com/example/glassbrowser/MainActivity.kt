@@ -839,7 +839,8 @@ if(!window.__gbScr&&window.GlassScroll){window.__gbScr=1;var raf=0,ly=-1,lt=null
 d.addEventListener('scroll',function(ev){var t=ev.target;if(!t||t===d||t===d.documentElement||t===d.body)return;
 if(!t.clientHeight||t.clientHeight<innerHeight*0.6)return;lt=t;if(raf)return;
 raf=requestAnimationFrame(function(){raf=0;var y=Math.round(lt.scrollTop||0);if(y!==ly){ly=y;GlassScroll.inner(y);}});},true);}
-var key=H+'/'+B;if(window.__gbTimer!==key){window.__gbTimer=key;setTimeout(full,600);setTimeout(full,2000);}
+function idle(){if(window.requestIdleCallback)requestIdleCallback(full,{timeout:1000});else full();}
+var key=H+'/'+B;if(window.__gbTimer!==key){window.__gbTimer=key;setTimeout(idle,600);setTimeout(idle,2000);}
 if(!window.__gbObs&&window.MutationObserver){var pend=[],tm=0;
 function flush(){tm=0;var p=pend;pend=[];for(var i=0;i<p.length;i++){var n=p[i];n.__gbQ=0;chk(n);
 if(n.__gbSub&&n.getElementsByTagName){var sub=n.getElementsByTagName('*');for(var j=0;j<sub.length&&j<400;j++)chk(sub[j]);}n.__gbSub=0;}}
@@ -1366,6 +1367,8 @@ window.__gbObs.observe(d.documentElement,{childList:true,subtree:true,attributes
 
     private fun captureStatusShot(tab: Tab) {
         if (statusShotBusy || statusTop <= 0 || scene.width <= 0 || capturing) return
+        // a kép épp látszik a lapváltás átmenetében: most ne írjunk bele
+        if (statusOverlay?.visibility == View.VISIBLE) return
         // teljes felbontás: a kicsinyített kép felnagyítva elmosódottnak látszott (villanás)
         val w = scene.width
         val h = statusTop
@@ -1498,7 +1501,11 @@ window.__gbObs.observe(d.documentElement,{childList:true,subtree:true,attributes
                 val n = statusPixels.size
                 if (!overviewShown && !searchShown && !swipeBusy()) {
                     activeTab?.statusAvg = Color.rgb(rs / n, gs / n, bs / n)
-                    activeTab?.let { captureStatusShot(it) }
+                    // A teljes felbontású állapotsor-kép (csak a sáv húzásával való lapváltáshoz kell)
+                    // görgetés közben nem készül: elég a görgetés végén (padTrail), így görgetéskor
+                    // kevesebbszer olvasunk vissza a GPU-ból.
+                    val idle = android.os.SystemClock.uptimeMillis() - lastScrollAt > 200L
+                    if (idle) activeTab?.let { captureStatusShot(it) }
                 }
                 val lum = sum / statusPixels.size
                 val prev = statusBright
@@ -1938,6 +1945,9 @@ h1{font-size:24px;margin:0 0 10px}p{font-size:16px;line-height:1.45;opacity:.75;
         }
 
         wv.webViewClient = object : WebViewClient() {
+            /** A kezdőlap adatai ehhez a betöltéshez (egyszer készül el, lásd onPageCommitVisible). */
+            private var startJs: String? = null
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
                 val scheme = uri.scheme ?: return false
@@ -2039,12 +2049,20 @@ h1{font-size:24px;margin:0 0 10px}p{font-size:16px;line-height:1.45;opacity:.75;
             override fun onPageCommitVisible(view: WebView?, url: String?) {
                 // amint az új oldal megjelenik, megkapja a felső térközt (ne ugorjon később)
                 view?.evaluateJavascript(topPadJs(), null)
+                // A kezdőlap már az első megjelenéskor megkapja az adatait (a térköz után), így
+                // egyszer, a végleges csempékkel rajzolódik ki.
+                if (Urls.isStart(url.orEmpty())) {
+                    val js = startPageJs()
+                    startJs = js
+                    view?.evaluateJavascript(js, null)
+                }
                 probePadColor(tab, 250L)
                 if (AdBlock.enabled) view?.evaluateJavascript(AD_COSMETIC_JS, null)
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 if (!Urls.isStart(url.orEmpty())) setLoadBlur(tab, true)
+                startJs = null
                 tab.loading = true
                 tab.progress = 5
                 if (url != null) tab.url = url
@@ -2092,7 +2110,8 @@ h1{font-size:24px;margin:0 0 10px}p{font-size:16px;line-height:1.45;opacity:.75;
                     }
                 }
                 if (!tab.isPrivate) HistoryStore.add(url, view?.title)
-                if (Urls.isStart(url.orEmpty())) view?.evaluateJavascript(startPageJs(), null)
+                // (az oldal az azonos adatot nem rajzolja újra)
+                if (Urls.isStart(url.orEmpty())) view?.evaluateJavascript(startJs ?: startPageJs(), null)
                 probePadColor(tab, 300L)
                 probePadColor(tab, 1500L)
                 if (AdBlock.enabled) view?.evaluateJavascript(AD_COSMETIC_JS, null)
@@ -2278,6 +2297,10 @@ h1{font-size:24px;margin:0 0 10px}p{font-size:16px;line-height:1.45;opacity:.75;
         showDock(animate = false)
         val old = activeTab
         val wv = tab.webView
+        // (az eddig aktív lap is "most látott": a legutóbbiak képe éles marad, lásd shrinkOtherThumbnails)
+        val seenNow = android.os.SystemClock.uptimeMillis()
+        if (old != null && old !== tab) old.lastSeen = seenNow - 1
+        tab.lastSeen = seenNow
         if (old !== tab) {
             activeTab = tab
             applyWebTop(wv)
@@ -2548,9 +2571,21 @@ h1{font-size:24px;margin:0 0 10px}p{font-size:16px;line-height:1.45;opacity:.75;
         capturePixels(tab, 0.35f, done)
     }
 
+    /** Melyik lapról, milyen görgetésnél készült a lapváltó megnyitásakor a kép (lásd refreshActiveThumb). */
+    private var snapTab: Tab? = null
+    private var snapScroll = 0
+    private var snapScrollX = 0
+    private var snapLoading = false
+    private var snapUrl = ""
+
     /** Kép az aktív oldalról a lapváltó animációjához: a teljes oldal, a sáv mögötti rész is. */
     private fun captureSnapshot(tab: Tab, done: () -> Unit) {
         val bmp = renderPage(tab, 0.6f)
+        snapTab = if (bmp != null) tab else null
+        snapScroll = effScroll(tab)
+        snapScrollX = tab.webView.scrollX
+        snapLoading = tab.loading
+        snapUrl = tab.url
         if (bmp != null) {
             tab.thumbnail = bmp
             snapshotFull = true
@@ -2639,11 +2674,13 @@ h1{font-size:24px;margin:0 0 10px}p{font-size:16px;line-height:1.45;opacity:.75;
 
     /** A többi lap nagy képét kisebbre cseréljük, hogy sok lapnál se fogyjon el a memória. */
     private fun shrinkOtherThumbnails(keep: Tab) {
-        // csak sok lapnál kicsinyítünk (különben a lap megnyitásakor elmosódott lenne a kép)
-        if (tabs.size <= 10) return
+        // Csak több lapnál kicsinyítünk (egy kép a képernyő 0,6-szorosa, kb. 6-7 MB). Az aktív és a
+        // legutóbb használt néhány lap képe éles marad (azokat nyitod meg a legvalószínűbben).
+        if (tabs.size <= 6) return
+        val recent = tabs.filter { it !== keep }.sortedByDescending { it.lastSeen }.take(3).toSet()
         val limit = (scene.width * 0.3f).toInt().coerceAtLeast(64)
         for (t in tabs) {
-            if (t === keep) continue
+            if (t === keep || t in recent) continue
             val bmp = t.thumbnail ?: continue
             if (bmp.width > limit) {
                 try {
@@ -3324,6 +3361,11 @@ h1{font-size:24px;margin:0 0 10px}p{font-size:16px;line-height:1.45;opacity:.75;
     private fun refreshActiveThumb(target: Tab?) {
         val t = target ?: return
         if (t !== activeTab || !overviewShown) return
+        // Ha a lapváltó megnyitása óta az oldal nem görgetett és nem töltött, a megnyitáskor
+        // készült kép pontos: nem rajzoljuk újra a fő szálon (az a záró animáció elején akadna).
+        if (t === snapTab && t.thumbnail != null && !t.loading && !snapLoading &&
+            effScroll(t) == snapScroll && t.webView.scrollX == snapScrollX && t.url == snapUrl
+        ) return
         renderPage(t, 0.6f)?.let { bm ->
             t.thumbnail = bm
             cardView(t)?.findViewById<ImageView>(R.id.tabThumb)?.setImageBitmap(bm)
@@ -4051,11 +4093,49 @@ h1{font-size:24px;margin:0 0 10px}p{font-size:16px;line-height:1.45;opacity:.75;
         } catch (e: Throwable) {
             drawn = true
         }
+        // A kezdőlap jelzi (window.__gbReady), ha a végleges csempéivel és ikonjaival kirajzolódott;
+        // addig a kép marad (különben az ikonok cseréje / az elrendezés frissítése látszana).
+        var startReady = false
+        var asking = false
+        // Ha minden kész, még egy friss képkocka-visszajelzést kérünk: az addigi változások
+        // (pl. a kezdőlap adatai) így biztosan a képernyőn vannak, mire a kép eltűnik.
+        var finalAsked = false
+        var finalDone = false
         val check = object : Runnable {
             override fun run() {
                 if (token != heroHold) return
-                val ready = drawn && (!tab.loading || tab.progress >= 60)
-                if (ready || android.os.SystemClock.uptimeMillis() - start > maxMs) {
+                val timedOut = android.os.SystemClock.uptimeMillis() - start > maxMs
+                var ready = drawn && (!tab.loading || tab.progress >= 60)
+                if (ready && Urls.isStart(tab.url) && !startReady && !timedOut) {
+                    ready = false
+                    if (!asking) {
+                        asking = true
+                        try {
+                            tab.webView.evaluateJavascript("window.__gbReady?1:0") { r ->
+                                asking = false
+                                if (r?.trim('"') == "1") startReady = true
+                            }
+                        } catch (e: Throwable) {
+                            startReady = true
+                        }
+                    }
+                }
+                if (ready && !finalDone && !timedOut) {
+                    if (!finalAsked) {
+                        finalAsked = true
+                        try {
+                            tab.webView.postVisualStateCallback(token.toLong(), object : WebView.VisualStateCallback() {
+                                override fun onComplete(requestId: Long) {
+                                    finalDone = true
+                                }
+                            })
+                        } catch (e: Throwable) {
+                            finalDone = true
+                        }
+                    }
+                    ready = false
+                }
+                if (ready || timedOut) {
                     // még egy képkocka, hogy a kirajzolt tartalom biztosan a képernyőn legyen
                     handler.postDelayed({ if (token == heroHold) cb() }, 34L)
                 } else {
@@ -6238,13 +6318,21 @@ h1{font-size:24px;margin:0 0 10px}p{font-size:16px;line-height:1.45;opacity:.75;
         overviewBusy = true
         handler.postDelayed({
             overviewBusy = false
-            for (v in kids) {
-                v.animate().cancel()
-                v.alpha = 1f
-                v.scaleX = 1f
-                v.scaleY = 1f
-                v.translationY = 0f
-            }
+            // A kártyák láthatatlanok maradnak, amíg le nem kerülnek: ha itt visszaállítanánk őket,
+            // egy képkockára felvillannának (a megtartott lapé pedig még egyszer kicsúszna).
+            // Az újrahasznosított kártyák alaphelyzetét a TabAdapter.onViewRecycled állítja vissza.
+            for (v in kids) v.animate().cancel()
+            tabList.postDelayed({
+                // biztonsági háló: ami mégis a listán maradt, ne maradjon láthatatlan
+                for (v in kids) {
+                    if (v.alpha < 1f || v.scaleX != 1f || v.translationY != 0f) {
+                        v.alpha = 1f
+                        v.scaleX = 1f
+                        v.scaleY = 1f
+                        v.translationY = 0f
+                    }
+                }
+            }, 700L)
             // a többi lap csendben megszűnik; az utolsót a megszokott bezárás zárja be, ami
             // új kezdőlapot nyit (vagy privát módban visszavált a normál lapokra)
             for (t in ArrayList(tabs)) {

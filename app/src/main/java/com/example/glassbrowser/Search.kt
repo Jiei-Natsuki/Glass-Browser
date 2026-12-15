@@ -263,16 +263,33 @@ object ThumbStore {
     private fun dir(context: Context) = File(context.applicationContext.filesDir, "thumbs").apply { mkdirs() }
     private fun file(context: Context, id: Long) = File(dir(context), "$id.jpg")
 
-    fun save(context: Context, id: Long, bitmap: android.graphics.Bitmap) {
-        val target = file(context, id)
-        thread {
+    /**
+     * Egyetlen, alacsony prioritású háttérszál végzi a mentést és a törlést (nem indul minden
+     * mentésnél új szál), így a műveletek sorrendben futnak, és nem versenyeznek egymással.
+     */
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread({
             // háttérprioritás: a JPEG-tömörítés ne vegye el a CPU-t a lapváltó animációjától
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            r.run()
+        }, "thumb-store")
+    }
+
+    /** Lapként a még el nem mentett legfrissebb kép: ha közben újabb jön, csak az kerül lemezre. */
+    private val pending = java.util.concurrent.ConcurrentHashMap<Long, android.graphics.Bitmap>()
+
+    fun save(context: Context, id: Long, bitmap: android.graphics.Bitmap) {
+        val target = file(context, id)
+        // már van várakozó mentés ehhez a laphoz: az a legújabb képet fogja menteni
+        if (pending.put(id, bitmap) != null) return
+        io.execute {
+            val bmp = pending.remove(id) ?: return@execute
             try {
+                if (bmp.isRecycled) return@execute
                 // kicsinyítve mentünk: a kártyához ennyi bőven elég
                 val w = 480
-                val h = (bitmap.height * (w.toFloat() / bitmap.width)).toInt().coerceAtLeast(1)
-                val small = if (bitmap.width > w) android.graphics.Bitmap.createScaledBitmap(bitmap, w, h, true) else bitmap
+                val h = (bmp.height * (w.toFloat() / bmp.width)).toInt().coerceAtLeast(1)
+                val small = if (bmp.width > w) android.graphics.Bitmap.createScaledBitmap(bmp, w, h, true) else bmp
                 target.outputStream().use { small.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, it) }
             } catch (e: Throwable) {
                 // bélyegkép nélkül is működik
@@ -288,17 +305,22 @@ object ThumbStore {
     }
 
     fun delete(context: Context, id: Long) {
-        try {
-            file(context, id).delete()
-        } catch (e: Exception) {
-            // nincs teendő
+        pending.remove(id)
+        val f = file(context, id)
+        // a sorban álló mentések után fut (különben egy későbbi mentés újra létrehozná a fájlt)
+        io.execute {
+            try {
+                f.delete()
+            } catch (e: Exception) {
+                // nincs teendő
+            }
         }
     }
 
     /** A már nem létező lapok képeinek törlése. */
     fun prune(context: Context, keep: Set<Long>) {
         val d = dir(context)
-        thread {
+        io.execute {
             try {
                 d.listFiles()?.forEach { f ->
                     val id = f.name.removeSuffix(".jpg").toLongOrNull()

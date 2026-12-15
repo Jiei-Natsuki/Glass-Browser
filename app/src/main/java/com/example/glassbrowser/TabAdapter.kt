@@ -47,6 +47,16 @@ class TabAdapter(
 
     override fun getItemCount(): Int = tabsOf().size
 
+    /** A "Close all" eltüntető animációja (halványulás, kicsinyítés) ne maradjon az újrahasznosított kártyán. */
+    override fun onViewRecycled(holder: VH) {
+        val v = holder.itemView
+        v.animate().cancel()
+        v.alpha = 1f
+        v.scaleX = 1f
+        v.scaleY = 1f
+        v.translationY = 0f
+    }
+
     override fun onBindViewHolder(holder: VH, position: Int) {
         val tab = tabsOf()[position]
         val start = Urls.isStart(tab.url)

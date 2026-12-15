@@ -1,4 +1,4 @@
-**Glass Browser 1.4.2** is a personal Android browser built on Chromium WebView. It has a Safari-inspired liquid glass interface.
+**Glass Browser 1.5.0** is a personal Android browser built on Chromium WebView. It has a Safari-inspired liquid glass interface.
 
 ### Interface
 - **Floating liquid glass search bar.** Real-time blur, edge refraction and an optional convex 3D look. A glow follows your finger, and the capsule stretches toward it.
@@ -34,7 +34,16 @@
 
 Requires Android 8.0 or newer. Some glass effects need Android 13 or newer.
 
-### What's new in 1.4.2
+### What's new in 1.5.0
+- **Calm start page.** After closing many tabs (or using Close all), the start page now appears once, already in its final form. The shortcuts no longer flash the built-in defaults first, the letters no longer swap to icons one by one, and the page no longer jumps under the status bar.
+- **Faster site icons on the start page.** The working icon source of each site is remembered, so icons show up right away the next time.
+- **No card flash on Close all.** The cards no longer reappear for a moment before the new start page opens.
+- **Smoother scrolling.** While you scroll, the status bar is read back from the screen less often.
+- **Smoother tab switcher.** When you close the tab switcher without having scrolled the page, the page is not redrawn again at the start of the animation.
+- **Fewer stalls after a page loads.** The late checks for fixed headers now wait until the page is idle.
+- **Less memory with many tabs.** Above 6 tabs the older tab previews are stored smaller (the current tab and the 3 most recent ones stay sharp). Tab previews are saved on a single background thread.
+
+### 1.4.2
 - Links that try to push you into Chrome (for example `intent://…package=com.android.chrome` download buttons) now open right here in Glass Browser, so the download starts in the browser instead of asking to open Chrome.
 - If a link is meant for an app that isn't installed, the page's fallback web address opens instead of nothing happening.
 

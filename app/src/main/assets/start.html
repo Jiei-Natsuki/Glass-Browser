@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="hu">
+<html lang="hu" class="pending">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -101,6 +101,9 @@
   .item .t { font-size: 15px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .item .h { font-size: 12px; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .hidden { display: none; }
+  /* amíg a böngésző adatai (és az ikonok) meg nem jöttek, a tartalom nem látszik: így egyszer,
+     a végleges csempékkel jelenik meg (nem az alapértelmezettekkel, majd újraépítve) */
+  html.pending body > * { visibility: hidden; }
 
   /* Gyakran látogatott: kisebb, üveges ikonok a csempék stílusában */
   .freq {
@@ -175,7 +178,33 @@
       { src: favicon(u), min: 9, last: true }
     ];
   }
+  // Webhelyenként megjegyezzük, melyik ikonforrás vált be (vagy hogy nincs ikon), így a
+  // következő kezdőlapon nem kell végigpróbálni a forrásokat (betű -> ikon csere nélkül).
+  var ICONS = {};
+  try { ICONS = JSON.parse(localStorage.getItem("gbIcons") || "{}") || {}; } catch (e) { ICONS = {}; }
+  function saveIcons() { try { localStorage.setItem("gbIcons", JSON.stringify(ICONS)); } catch (e) {} }
+  // csak a kezdőlapon épp látható webhelyek maradnak meg a tárban
+  function pruneIcons(keep) {
+    var changed = false;
+    for (var h in ICONS) if (ICONS.hasOwnProperty(h) && !keep[h]) { delete ICONS[h]; changed = true; }
+    if (changed) saveIcons();
+  }
+  function remember(h, src) { ICONS[h] = { s: src, d: Date.now() }; saveIcons(); }
   function loadIcon(u, done) {
+    var h = host(u), known = ICONS[h];
+    if (known && known.s) {
+      var k = new Image(); k.draggable = false;
+      k.onload = function () { done(k); };
+      k.onerror = function () { delete ICONS[h]; saveIcons(); loadFresh(u, done); };
+      k.src = known.s;
+      return;
+    }
+    loadFresh(u, done);
+  }
+  function loadFresh(u, cb) {
+    var h = host(u);
+    // csak a sikert jegyezzük meg (hálózat nélkül ne jelöljük "ikon nélkülinek" a webhelyet)
+    function done(img) { if (img) remember(h, img.src); cb(img); }
     var list = iconSources(u), i = 0, best = null;
     function next() {
       if (i >= list.length) { done(best); return; }
@@ -195,6 +224,21 @@
     next();
   }
   function el(tag, cls) { var e = document.createElement(tag); if (cls) e.className = cls; return e; }
+
+  // Megvárja a felsorolt ikonokat (legfeljebb [ms] ideig), utána hívja [cb]-t egyszer.
+  function waiter(ms, cb) {
+    var n = 0, armed = false, fired = false;
+    function fire() { if (fired) return; fired = true; cb(); }
+    function check() { if (armed && n <= 0) fire(); }
+    return {
+      add: function () {
+        n++; var once = false;
+        return function () { if (once) return; once = true; n--; check(); };
+      },
+      arm: function () { armed = true; setTimeout(fire, ms); check(); }
+    };
+  }
+  var ICON_WAIT = 300;
 
   // A szerkesztő ablak a csempe ikonja fölött nyílik meg: elküldjük a böngészőnek az ikon helyét.
   function tileUrl(a, target) {
@@ -225,9 +269,10 @@
     a.addEventListener("click", function (e) { if (fired) { e.preventDefault(); fired = false; } });
   }
 
-  function renderTiles(list, canAdd) {
-    var box = document.getElementById("tiles");
-    box.innerHTML = "";
+  // A csempék (és a többi blokk) előbb a háttérben épülnek fel ([w] gyűjti az ikonok betöltését);
+  // a régi tartalom csak akkor cserélődik le, amikor az ikonok megjöttek, vagy letelt a várakozás.
+  function renderTiles(list, canAdd, w) {
+    var box = document.createDocumentFragment();
     list.slice(0, 8).forEach(function (t, i) {
       var a = el("a", "tile"); a.href = t.url; a.draggable = false;
       longPress(a, i);
@@ -236,8 +281,10 @@
       // betű a színes körben; ha betölt a webhely ikonja, azt mutatjuk
       ic.textContent = name.charAt(0).toUpperCase();
       ic.style.background = COLORS[i % COLORS.length];
+      var got = w.add();
       loadIcon(t.url, function (img) {
         if (img) { ic.textContent = ""; ic.style.background = ""; ic.appendChild(img); }
+        got();
       });
       var n = el("div", "name"); n.textContent = name;
       a.appendChild(ic); a.appendChild(n);
@@ -251,20 +298,18 @@
       add.appendChild(ic); add.appendChild(n);
       box.appendChild(add);
     }
+    var target = document.getElementById("tiles");
+    return function () { target.innerHTML = ""; target.appendChild(box); };
   }
 
   // "Gyakran látogatott": legfeljebb 8 kis üveges ikon (a böngésző számolja az előzményekből)
   var freqShown = false;
-  function renderFrequent(list, title) {
+  function renderFrequent(list, title, w) {
     var wrap = document.getElementById("freqBox");
-    var box = document.getElementById("freq");
-    document.getElementById("freqTitle").textContent = title || T.frequent;
-    box.innerHTML = "";
-    if (!list || !list.length) { wrap.classList.add("hidden"); return; }
-    wrap.classList.remove("hidden");
-    // a beúszás csak az első megjelenéskor fut (a későbbi frissítéskor ne villanjon)
-    if (!freqShown) { box.classList.add("in"); freqShown = true; } else box.classList.remove("in");
-    list.slice(0, 8).forEach(function (t, i) {
+    var target = document.getElementById("freq");
+    var box = document.createDocumentFragment();
+    var items = (list || []).slice(0, 8);
+    items.forEach(function (t, i) {
       var a = el("a", "tile"); a.href = t.url; a.draggable = false;
       a.style.animationDelay = (i * 28) + "ms";
       a.addEventListener("contextmenu", function (e) { e.preventDefault(); });
@@ -272,26 +317,38 @@
       var ic = el("div", "ic");
       var name = t.title || host(t.url);
       ic.textContent = name.charAt(0).toUpperCase();
+      var got = w.add();
       loadIcon(t.url, function (img) {
         if (img) { ic.textContent = ""; ic.appendChild(img); }
+        got();
       });
       var n = el("div", "name"); n.textContent = name;
       a.appendChild(ic); a.appendChild(n);
       box.appendChild(a);
     });
+    return function () {
+      document.getElementById("freqTitle").textContent = title || T.frequent;
+      target.innerHTML = "";
+      if (!items.length) { wrap.classList.add("hidden"); return; }
+      wrap.classList.remove("hidden");
+      // a beúszás csak az első megjelenéskor fut (a későbbi frissítéskor ne villanjon)
+      if (!freqShown) { target.classList.add("in"); freqShown = true; } else target.classList.remove("in");
+      target.appendChild(box);
+    };
   }
 
-  function renderRecent(list) {
+  function renderRecent(list, w) {
     var wrap = document.getElementById("recentBox");
-    var box = document.getElementById("recent");
-    box.innerHTML = "";
-    if (!list || !list.length) { wrap.classList.add("hidden"); return; }
-    wrap.classList.remove("hidden");
-    list.slice(0, 5).forEach(function (r) {
+    var target = document.getElementById("recent");
+    var box = document.createDocumentFragment();
+    var items = (list || []).slice(0, 5);
+    items.forEach(function (r) {
       var a = el("a", "item"); a.href = r.url;
       var f = el("img", "fav"); f.draggable = false;
+      var got = w.add();
       loadIcon(r.url, function (img) {
         if (img) f.src = img.src; else f.style.visibility = "hidden";
+        got();
       });
       var txt = el("div", "txt");
       var t = el("div", "t"); t.textContent = r.title || host(r.url);
@@ -300,6 +357,12 @@
       a.appendChild(f); a.appendChild(txt);
       box.appendChild(a);
     });
+    return function () {
+      target.innerHTML = "";
+      if (!items.length) { wrap.classList.add("hidden"); return; }
+      wrap.classList.remove("hidden");
+      target.appendChild(box);
+    };
   }
 
   // A felület szövegei (a böngésző nyelvbeállítása szerint)
@@ -313,38 +376,80 @@
   };
   var T = TEXT.hu;
 
+  // A már kirajzolt adatok (blokkonként): azonos adatot nem rajzolunk újra.
+  var shown = { tiles: null, frequent: null, recent: null, text: null };
+  var latest = null, gen = 0, gotData = false;
+
   // A böngésző hívja meg: { tiles: [{title,url}], frequent: [{title,url}], frequentTitle, recent: [{title,url}] }
   window.glassData = function (data) {
-    T = TEXT[(data && data.lang) || "hu"] || TEXT.hu;
-    document.documentElement.lang = (data && data.lang) || "hu";
-    document.title = T.title;
-    document.getElementById("searchText").textContent = T.search;
-    document.getElementById("recentTitle").textContent = T.recent;
-    var tiles = (data && data.tiles) ? data.tiles.slice() : [];
+    data = data || {};
+    var all = JSON.stringify(data);
+    if (all === latest) return;
+    latest = all;
+    // egy még meg nem jelent (ikonokra váró) korábbi frissítést ez vált le
+    var my = ++gen;
+    if (data.tiles) gotData = true;
+    T = TEXT[data.lang || "hu"] || TEXT.hu;
+    var tiles = data.tiles ? data.tiles.slice() : [];
     // a hiányzó helyeket az alapértelmezettekkel töltjük fel (ha a böngésző nem pontos listát küld)
-    if (!(data && data.exact)) {
+    if (!data.exact) {
       DEFAULT_TILES.forEach(function (d) {
         if (tiles.length < 8 && !tiles.some(function (t) { return host(t.url) === host(d.url); })) tiles.push(d);
       });
     }
-    renderTiles(tiles, !!(data && data.exact));
-    var hint = document.getElementById("hint");
-    hint.innerHTML = "";
-    hint.appendChild(document.createTextNode(T.hint));
-    if (data && data.custom) {
-      hint.appendChild(document.createTextNode(" · "));
-      var r = el("a"); r.href = "glass://tile/reset"; r.textContent = T.reset;
-      hint.appendChild(r);
+    // csak a megjelenő webhelyek ikonjai maradnak a tárban
+    var keep = {};
+    [tiles.slice(0, 8), (data.frequent || []).slice(0, 8), (data.recent || []).slice(0, 5)].forEach(function (l) {
+      l.forEach(function (t) { keep[host(t.url)] = 1; });
+    });
+    if (data.tiles) pruneIcons(keep);
+
+    var apply = [], keys = {};
+    var w = waiter(ICON_WAIT, function () {
+      if (my !== gen) return;
+      for (var i = 0; i < apply.length; i++) apply[i]();
+      for (var k in keys) shown[k] = keys[k];
+      if (document.documentElement.classList.contains("pending")) {
+        document.documentElement.classList.remove("pending");
+        // a böngésző ebből tudja, hogy a kezdőlap a végleges formájában kirajzolódott
+        requestAnimationFrame(function () { window.__gbReady = 1; });
+      }
+    });
+
+    var textKey = JSON.stringify([data.lang || "hu", !!data.custom]);
+    if (textKey !== shown.text) {
+      keys.text = textKey;
+      var custom = !!data.custom;
+      apply.push(function () {
+        document.documentElement.lang = data.lang || "hu";
+        document.title = T.title;
+        document.getElementById("searchText").textContent = T.search;
+        document.getElementById("recentTitle").textContent = T.recent;
+        var hint = document.getElementById("hint");
+        hint.innerHTML = "";
+        hint.appendChild(document.createTextNode(T.hint));
+        if (custom) {
+          hint.appendChild(document.createTextNode(" · "));
+          var r = el("a"); r.href = "glass://tile/reset"; r.textContent = T.reset;
+          hint.appendChild(r);
+        }
+      });
     }
-    renderFrequent(data && data.frequent, data && data.frequentTitle);
-    renderRecent(data && data.recent);
+    var tilesKey = JSON.stringify([tiles, !!data.exact, data.lang || "hu"]);
+    if (tilesKey !== shown.tiles) { keys.tiles = tilesKey; apply.push(renderTiles(tiles, !!data.exact, w)); }
+    var freqKey = JSON.stringify([data.frequent || [], data.frequentTitle || "", data.lang || "hu"]);
+    if (freqKey !== shown.frequent) { keys.frequent = freqKey; apply.push(renderFrequent(data.frequent, data.frequentTitle, w)); }
+    var recentKey = JSON.stringify(data.recent || []);
+    if (recentKey !== shown.recent) { keys.recent = recentKey; apply.push(renderRecent(data.recent, w)); }
+    w.arm();
   };
 
   document.getElementById("search").addEventListener("click", function () {
     location.href = "glass://search";
   });
 
-  renderTiles(DEFAULT_TILES);
+  // Ha a böngésző valamiért nem küld adatot, rövid várakozás után az alapértelmezett csempék jelennek meg.
+  setTimeout(function () { if (!gotData && latest === null) window.glassData({}); }, 400);
 </script>
 </body>
 </html>

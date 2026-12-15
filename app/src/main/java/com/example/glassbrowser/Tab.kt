@@ -14,6 +14,8 @@ class Tab(val webView: GlassWebView) {
     /** Újraindításkor visszaállított lap: csak akkor töltjük be, ha kiválasztják. */
     var pendingUrl: String? = null
     var thumbnail: Bitmap? = null
+    /** Mikor volt utoljára az aktív lap (uptimeMillis): a legutóbbiak képe éles marad. */
+    var lastSeen: Long = 0L
     /** Az állapotsor mögötti rész átlagszíne, legutóbb mérve (lapváltó átmenethez). */
     var statusAvg: Int = 0
     /** Az állapotsor mögötti sáv legutóbbi képe (kicsinyítve), lapozás közbeni áttűnéshez. */
