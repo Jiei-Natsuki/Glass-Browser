@@ -1,4 +1,4 @@
-**Glass Browser 1.4.1** is a personal Android browser built on Chromium WebView. It has a Safari-inspired liquid glass interface.
+**Glass Browser 1.4.2** is a personal Android browser built on Chromium WebView. It has a Safari-inspired liquid glass interface.
 
 ### Interface
 - **Floating liquid glass search bar.** Real-time blur, edge refraction and an optional convex 3D look. A glow follows your finger, and the capsule stretches toward it.
@@ -34,7 +34,11 @@
 
 Requires Android 8.0 or newer. Some glass effects need Android 13 or newer.
 
-### What's new in 1.4.1
+### What's new in 1.4.2
+- Links that try to push you into Chrome (for example `intent://…package=com.android.chrome` download buttons) now open right here in Glass Browser, so the download starts in the browser instead of asking to open Chrome.
+- If a link is meant for an app that isn't installed, the page's fallback web address opens instead of nothing happening.
+
+### 1.4.1
 - YouTube links shared in Messenger, Facebook, Instagram or Google results (wrapped in their redirect pages) now also open in Lucent
 
 ### 1.4.0

@@ -1982,14 +1982,28 @@ h1{font-size:24px;margin:0 0 10px}p{font-size:16px;line-height:1.45;opacity:.75;
                     return true
                 }
                 if (scheme in setOf("file", "about", "data", "javascript")) return false
-                runCatching {
-                    val i = if (scheme == "intent") {
-                        Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
-                    } else {
-                        Intent(Intent.ACTION_VIEW, uri)
+                if (scheme == "intent") {
+                    val i = runCatching { Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME) }.getOrNull()
+                        ?: return true
+                    // Egy böngészőnek szóló, vagy valójában webcímet takaró intent:// linket
+                    // (pl. letöltőoldalak "nyisd meg Chrome-ban") itt helyben nyitunk meg.
+                    webUrlOfIntent(i)?.let { web ->
+                        view?.loadUrl(web)
+                        return true
                     }
-                    startActivity(i)
+                    i.addCategory(Intent.CATEGORY_BROWSABLE)
+                    i.component = null
+                    i.selector = null
+                    val opened = runCatching { startActivity(i); true }.getOrDefault(false)
+                    if (!opened) {
+                        // nincs hozzá alkalmazás: az oldal tartalék címe, ha van
+                        (i.getStringExtra("browser_fallback_url") ?: i.dataString)
+                            ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                            ?.let { view?.loadUrl(it) }
+                    }
+                    return true
                 }
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                 return true
             }
 
@@ -2190,6 +2204,25 @@ h1{font-size:24px;margin:0 0 10px}p{font-size:16px;line-height:1.45;opacity:.75;
      * Megpróbálja a linket a hozzá tartozó alkalmazásban megnyitni (YouTube, Reddit, X, Facebook…).
      * Csak akkor sikerül, ha van ilyen telepített alkalmazás, és az nem böngésző.
      */
+    private val BROWSER_PACKAGES = setOf(
+        "com.android.chrome", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary",
+        "org.mozilla.firefox", "org.mozilla.firefox_beta", "org.mozilla.fenix", "org.mozilla.focus",
+        "com.microsoft.emmx", "com.opera.browser", "com.opera.mini.native", "com.brave.browser",
+        "com.sec.android.app.sbrowser", "com.vivaldi.browser", "com.duckduckgo.mobile.android",
+        "com.kiwibrowser.browser", "com.vivo.browser", "com.android.browser"
+    )
+
+    /**
+     * Ha egy intent:// link valójában egy weboldalt nyitna meg (http/https címmel, és nem egy
+     * konkrét, nem böngésző alkalmazásnak szól), visszaadja a webcímet; különben null.
+     */
+    private fun webUrlOfIntent(i: Intent): String? {
+        val data = i.dataString ?: return null
+        if (!data.startsWith("http://") && !data.startsWith("https://")) return null
+        val pkg = i.`package` ?: i.component?.packageName
+        return if (pkg == null || pkg in BROWSER_PACKAGES || pkg == packageName) data else null
+    }
+
     private fun openInApp(uri: Uri): Boolean {
         if (prefs.getBoolean("open_in_apps", true) && openYouTubeInLucent(uri.toString())) return true
         if (Build.VERSION.SDK_INT < 30 || !prefs.getBoolean("open_in_apps", true)) return false
